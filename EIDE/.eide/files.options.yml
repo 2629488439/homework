@@ -1,5 +1,0 @@
-version: '2.1'
-options:
-  FreeRTOS_Hello:
-    files: {}
-    virtualPathFiles: {}

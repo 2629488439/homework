@@ -80,3 +80,6 @@ Desktop.ini
 # Replace this line for another project
 # ============================================================
 /MDK-ARM/FreeRTOS_Hello/
+
+# Local EIDE workspace
+/EIDE/
