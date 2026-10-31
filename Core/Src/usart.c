@@ -129,6 +129,7 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* uartHandle)
  ******************************************************************/
  PUTCHAR_PROTOTYPE
  {
+     /* 此示例未检查 HAL 发送结果；返回字符不代表串口发送成功。 */
      HAL_UART_Transmit(&huart1, (uint8_t *)&ch,1,0xFFFF);
      return ch;
  }

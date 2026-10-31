@@ -1,4 +1,23 @@
-/* bsp_key.h：按键读取接口 _DS */
+/******************************************************************************
+ * @file    bsp_key.h
+ *
+ * @par dependencies
+ * - None
+ *
+ * @author  YDS
+ *
+ * @brief   Declare the key.
+ *
+ * @par Processing flow
+
+ *
+ * @version V0.1 2026-10-31
+ *
+ * @note    Use 4 spaces for indentation; do not use tabs.
+ *
+ * _DS
+ *****************************************************************************/
+
 #ifndef BSP_KEY_H
 #define BSP_KEY_H
 

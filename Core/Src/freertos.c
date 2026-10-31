@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include "queue.h"
 #include "bsp_key.h"
+#include "bsp_led.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -42,6 +43,7 @@ typedef enum
 /* USER CODE BEGIN PD */
 #define APP_KEY_QUEUE_LENGTH 10U
 #define APP_KEY_SCAN_PERIOD_MS 10U
+#define APP_LED_QUEUE_LENGTH 10U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -51,7 +53,10 @@ typedef enum
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
+/* 两条队列分别传递按键事件和 LED 命令。 _DS */
 static QueueHandle_t g_key_event_queue = NULL;
+static QueueHandle_t g_led_command_queue = NULL;
+
 /* USER CODE END Variables */
 /* Definitions for defaultTask */
 osThreadId_t defaultTaskHandle;
@@ -67,6 +72,13 @@ const osThreadAttr_t Key_Task_attributes = {
   .stack_size = 128 * 4,
   .priority = (osPriority_t) osPriorityHigh,
 };
+/* Definitions for Led_Task */
+osThreadId_t Led_TaskHandle;
+const osThreadAttr_t Led_Task_attributes = {
+  .name = "Led_Task",
+  .stack_size = 128 * 4,
+  .priority = (osPriority_t) osPriorityBelowNormal7,
+};
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
@@ -75,6 +87,7 @@ const osThreadAttr_t Key_Task_attributes = {
 
 void StartDefaultTask(void *argument);
 void StartKey_Task(void *argument);
+void StartLed_Task(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
@@ -102,16 +115,33 @@ void MX_FREERTOS_Init(void) {
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
-g_key_event_queue = xQueueCreate(APP_KEY_QUEUE_LENGTH,sizeof(key_event_t));
+/* 调度器启动前创建队列；队列元素按值复制。 */
+g_key_event_queue = xQueueCreate(
+    APP_KEY_QUEUE_LENGTH,
+    sizeof(key_event_t));
 
 if (NULL == g_key_event_queue )
   {
-      printf("queue created failed \r\n");
-      Error_Handler();
+    printf("key_queue created failed \r\n");
+    Error_Handler();
   } 
   else
   {
-      printf("queue created successfully \r\n");
+    printf("key_queue created successfully \r\n");
+  }
+
+g_led_command_queue = xQueueCreate(
+    APP_LED_QUEUE_LENGTH,
+    sizeof(bsp_led_operation_t));
+
+if (NULL == g_led_command_queue)
+  {
+    printf("led_queue created failed \r\n");
+    Error_Handler();
+  }
+  else
+  {
+    printf("led_queue created successfully \r\n");
   }
 
   /* USER CODE END RTOS_QUEUES */
@@ -122,6 +152,9 @@ if (NULL == g_key_event_queue )
 
   /* creation of Key_Task */
   Key_TaskHandle = osThreadNew(StartKey_Task, NULL, &Key_Task_attributes);
+
+  /* creation of Led_Task */
+  Led_TaskHandle = osThreadNew(StartLed_Task, NULL, &Led_Task_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -135,6 +168,12 @@ if (NULL == Key_TaskHandle)
 {
     printf("Key_Task created failed \r\n");
     Error_Handler();
+}
+
+if (NULL == Led_TaskHandle)
+{
+  printf("Led_Task created failed \r\n");
+  Error_Handler();
 }
 
   /* USER CODE END RTOS_THREADS */
@@ -162,15 +201,26 @@ key_event_t received_event = APP_KEY_EVENT_PRESS;
 
 for (;;)
 {
-    if (pdTRUE != xQueueReceive(g_key_event_queue,&received_event,portMAX_DELAY))  //若没拿到队列内容
+    /* 队列为空时阻塞；接收成功后写入 received_event。 */
+    if (pdTRUE != xQueueReceive(g_key_event_queue,&received_event,portMAX_DELAY))
     {
         Error_Handler();
     }
 
     if (APP_KEY_EVENT_PRESS == received_event)
     {
-        if (printf("Key pressed\r\n") < 0)       //printf正常情况返回字符数，错误时返回负值
+        const bsp_led_operation_t led_command = BSP_LED_OPERATION_TOGGLE;
+
+        /* 检查 printf 的返回值；串口发送结果未由重定向反馈。 */
+        if (printf("Key pressed\r\n") < 0)
         {
+            Error_Handler();
+        }
+
+        /* 复制 LED 命令到队尾；发送成功只代表命令已入队。 */
+        if (pdTRUE != xQueueSendToBack(g_led_command_queue,&led_command,portMAX_DELAY))
+        {
+            printf("led send failed \r\n");
             Error_Handler();
         }
     }
@@ -193,8 +243,9 @@ void StartKey_Task(void *argument)
 {
   /* USER CODE BEGIN StartKey_Task */
   /* Infinite loop */
-  /* 初始化各变量 */
+  /* 初始稳定状态和上次采样状态均设为释放。 */
 bsp_key_result_t read_result = BSP_KEY_RESULT_OK;
+/* stable_state 保存已确认状态；previous_state 保存上次采样。 */
 bsp_key_state_t stable_state = BSP_KEY_STATE_RELEASED;
 bsp_key_state_t previous_state = BSP_KEY_STATE_RELEASED;
 bsp_key_state_t current_state = BSP_KEY_STATE_RELEASED;
@@ -204,7 +255,8 @@ const key_event_t press_event = APP_KEY_EVENT_PRESS;
 
 for (;;)
 {
-    read_result = bsp_key_read(&current_state);   //每次调用传入目前按键状态
+    /* 函数通过地址写入本次状态，返回值表示调用结果。 */
+    read_result = bsp_key_read(&current_state);
 
     if (BSP_KEY_RESULT_OK != read_result)
     {
@@ -212,14 +264,17 @@ for (;;)
          Error_Handler();
     }
 
-    if ((current_state == previous_state) &&       //当前电平与上次一样，也就是消抖，时长为下面的10ms
-        (current_state != stable_state))           //与原先的状态不同，也就是按键状态有新变化了
+    /* 两次采样相同，且不同于已确认状态时，才更新状态。 */
+    /* 采样间有延时，但不能证明期间电平始终稳定。 */
+    if ((current_state == previous_state) &&
+        (current_state != stable_state))
     {
-        stable_state = current_state;              //更新按键状态
+        stable_state = current_state;              //更新按键稳定状态
 
         if (BSP_KEY_STATE_PRESSED == stable_state)
         {
-            if (pdPASS == xQueueSendToBack(g_key_event_queue,&press_event,portMAX_DELAY))    //成功发送到队列
+            /* 按下时复制事件到队尾；队列满时等待空位。 */
+            if (pdPASS == xQueueSendToBack(g_key_event_queue,&press_event,portMAX_DELAY))
             {
                 printf("send successfully\r\n");
             }else
@@ -230,11 +285,44 @@ for (;;)
         }
     }
 
-    previous_state = current_state;    //保存本次状态，供下次比较
+    /* 保存本次采样，供下一次比较。 */
+    previous_state = current_state;
 
     vTaskDelay(pdMS_TO_TICKS(APP_KEY_SCAN_PERIOD_MS));
 }
   /* USER CODE END StartKey_Task */
+}
+
+/* USER CODE BEGIN Header_StartLed_Task */
+/**
+* @brief Function implementing the Led_Task thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartLed_Task */
+void StartLed_Task(void *argument)
+{
+  /* USER CODE BEGIN StartLed_Task */
+  /* Infinite loop */
+bsp_led_operation_t led_command = BSP_LED_OPERATION_OFF;
+
+(void)argument;
+
+for (;;)
+{
+    /* 队列为空时阻塞；接收成功后覆盖 led_command。 */
+    if (pdTRUE != xQueueReceive(g_led_command_queue,&led_command,portMAX_DELAY))
+    {
+        Error_Handler();
+    }
+
+    /* LED 任务在此执行命令；返回 OK 不代表物理灯状态已确认。 */
+    if (BSP_LED_RESULT_OK != bsp_led_apply(led_command))
+    {
+        Error_Handler();
+    }
+}
+  /* USER CODE END StartLed_Task */
 }
 
 /* Private application code --------------------------------------------------*/
