@@ -79,7 +79,7 @@ Desktop.ini
 # Project-specific Keil output directory
 # Replace this line for another project
 # ============================================================
-/MDK-ARM/FreeRTOS_Hello/
+/MDK-ARM/Key_Led/
 
 # Local EIDE workspace
 /EIDE/
